@@ -169,3 +169,6 @@ Packages/packages-lock.json linguist-generated
 
 # Exceptions for .asset files such as lightning pre-baking
 LightingData.asset     binary
+
+# Datos de terreno de Unity: se guardan en binario (no YAML)
+Assets/Environment/Terreno/*.asset lfs

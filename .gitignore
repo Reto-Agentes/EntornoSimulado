@@ -112,3 +112,20 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Third-party Asset Store content (Asset Store EULA forbids redistributing it in this public repo).
+# Each teammate imports it from Package Manager > My Assets. Package GUIDs keep scene references valid.
+# Conifers [BOTD] by Forst
+/[Aa]ssets/[Ff]orst/
+/[Aa]ssets/[Ff]orst.meta
+# NPC Casual Set 00 by Chepatack (personas)
+/[Aa]ssets/npc_casual_set_00/
+/[Aa]ssets/npc_casual_set_00.meta
+
+# Capturas de los drones generadas en Play (imágenes para YOLO)
+/[Cc]apturas/
+
+# Salidas del servidor de Python
+/python/recibidas/
+/python/resultados.csv
+__pycache__/
