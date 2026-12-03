@@ -118,6 +118,115 @@ Coordenadas en metros, sistema de Unity (X y Z en el suelo, Y hacia arriba).
 
 ---
 
+## Detección y coordinación en Python (`Control-Central`)
+
+La visión por computadora y la coordinación multiagente viven en el repositorio hermano
+[`Control-Central`](https://github.com/Reto-Agentes/Control-Central/blob/main/README.md).
+Su paquete `Deteccion/` está copiado en este proyecto para poder ajustar la detección y la
+proyección junto a la escena; el orquestador AgentPy se queda en el otro repositorio.
+
+| Componente | Dónde vive | Función |
+|---|---|---|
+| `Deteccion/` | este repo | Librería **en memoria** (no abre puertos): decodifica el JPEG del frame, infiere con OpenVINO y proyecta las cajas al suelo de Unity |
+| `Deteccion/Entrenamiento/` | este repo | Scripts de preparación de VisDrone, entrenamiento y los pesos ya exportados |
+| `Agentes/` (`SearchModel`, `DroneAgent`, `OrquestadorSwarm`) | repo `Control-Central` | Reparte franjas, genera rutas en zigzag, filtra detecciones y manda rutas/comandos a Unity |
+
+### Librería `Deteccion/`
+
+| Archivo | Función |
+|---|---|
+| `config.py` | `ConfigDeteccion`: variante `n`/`s` (por defecto `s`), dispositivo OpenVINO (por defecto `GPU.0`), `imgsz=960`, confianza `0.25`, IoU `0.45`, FOV `30°`, altura por defecto `40 m`, resolución esperada `640×640` |
+| `detector.py` | `Detector` con OpenVINO nativo (`ov.Core` + `ov.AsyncInferQueue`): compila el `.xml`, advierte si el `imgsz` no coincide con `metadata.yaml`, aplica *letterbox* y *NMS* |
+| `proyeccion.py` | `bbox_a_mundo()` y `calcular_huella_suelo()`: caja normalizada + `pos[1]` + `yaw` → coordenadas `(wx, wz)` del suelo (cámara nadir) |
+| `servicio.py` | `ServicioDeteccion`: `procesar_mensaje()` asíncrono, `procesar_frame_bgr()` síncrono para pruebas, `cerrar()` y context managers síncronos/asíncronos |
+| `cliente_prueba.py` | Prueba en memoria con 2 drones simulados y un payload inválido, sin WebSocket |
+| `YOLO_to_OpenVINO.py` | Exporta los `.pt` a OpenVINO |
+
+Los pesos están en `Deteccion/Entrenamiento/Modelos/`: `VisDrone-n.pt`, `VisDrone-s.pt` y los
+exports FP16 `VisDrone-{n,s}_640_openvino_model/`, `VisDrone-{n,s}_960_openvino_model/` y
+`VisDrone-{n,s}_openvino_model/`. `ConfigDeteccion` usa
+`VisDrone-{variante}_{imgsz}_openvino_model` si existe (con los valores por defecto, `s` e
+`imgsz=960`, carga `VisDrone-s_960_openvino_model/`) y, si no, cae a
+`VisDrone-{variante}_openvino_model/`. La ruta se resuelve sola, así que el paquete se puede
+importar desde cualquier directorio de trabajo.
+
+### Contrato de entrada y salida
+
+`ServicioDeteccion.procesar_mensaje()` recibe el frame tal como lo define `Control-Central`:
+
+```json
+{
+  "frame_id": 124,
+  "drone_id": "dron_2",
+  "pos": [10.5, 40.0, -25.0],
+  "yaw": 90.0,
+  "image": "<JPEG en Base64>"
+}
+```
+
+Los cinco campos son obligatorios; si falta alguno o un valor no es válido, devuelve
+`{"error": ..., "frame_id": ..., "drone_id": ...}` sin lanzar la excepción. Si el frame es válido:
+
+```python
+{
+    "frame_id": 124,
+    "drone_id": "dron_2",
+    "pos": [10.5, 40.0, -25.0],
+    "yaw": 90.0,
+    "detections": [
+        {"conf": 0.87, "bbox": [0.42, 0.51, 0.45, 0.56], "world_pos": [12.34, -24.1]}
+    ],
+    "inference_ms": 18.4,
+}
+```
+
+Uso como librería, igual que lo hace el orquestador:
+
+```python
+from Deteccion import ServicioDeteccion, ConfigDeteccion
+
+async with ServicioDeteccion(ConfigDeteccion(variante_modelo="s", dispositivo="GPU.0")) as vision:
+    resultado = await vision.procesar_mensaje(payload_unity)
+```
+
+### Entrenamiento
+
+1. `Entrenamiento/filtrar_dataset.py` conserva solo `pedestrian` y `person sitting or riding`
+   de VisDrone.
+2. `Entrenamiento/fusionar-clases.py` y `agregar_test.py` fusionan ambas en una clase única
+   `person` (id `0`), definida en `Entrenamiento/visdrone_1cls.yaml`.
+3. `Entrenamiento/train.py` entrena **YOLO26n** y **YOLO26s** a `imgsz=960`, 100 épocas, para
+   detectar personas pequeñas vistas desde ~40 m; `validate.py` y `test.py` reportan mAP50,
+   mAP50-95, precisión y recall.
+
+El dataset procesado (`VisDrone_1Clase/`) no está en el repositorio; hay que regenerarlo con los
+scripts a partir de VisDrone. Los pesos ya entrenados y exportados sí están versionados.
+
+### Orquestador (repo `Control-Central`)
+
+`Agentes/orquestador.py` levanta `OrquestadorSwarm` en `ws://0.0.0.0:8766`, inicializa
+`ServicioDeteccion` dentro del mismo proceso y, al conectarse Unity, envía `ASIGNAR_RUTA`.
+Después procesa cada frame con la detección en memoria y responde con `ACTUALIZACION_MISION`
+cuando hay comandos nuevos. `SearchModel` reparte el mapa en una franja por dron (3 drones por
+defecto), calcula el espaciamiento con la huella de cámara y un traslape de `0.25`, fija
+`distancia_captura = 0.7 * spacing`, acepta detecciones con `conf >= 0.55`, descarta duplicados
+a menos de `5.0 m` y pasa al dron a `HOVER_OBJETIVO`. `DroneAgent` avanza de waypoint con
+tolerancia de `1.5 m`. El detalle completo está en el README de `Control-Central`.
+
+### Diferencia de protocolo con `DroneBridge`
+
+El cliente de este repo (`Assets/Scripts/Network/DroneBridge.cs`) apunta a `ws://localhost:8765`
+y usa mensajes con `type` (`hello`, `telemetry`, `capture` seguido de un binario JPG,
+`set_route`, `inspect`, `stop`, `resume`, `config`). El orquestador de `Control-Central` espera
+`ws://127.0.0.1:8766` y mensajes con `tipo`, con la imagen en Base64 dentro del JSON. Las dos
+partes **no se hablan todavía**; alinear puerto y contrato es el primer pendiente de la
+integración (ver [Pendientes](#pendientes)).
+
+`benchmark.py` (comparativa de latencia/FPS entre variantes y `imgsz`) existe solo en el repo
+`Control-Central`; esta copia de `Deteccion/` no lo incluye.
+
+---
+
 ## Capturas
 
 Cada captura se guarda en `Capturas/<fecha_hora>/` (en la raíz del proyecto) junto con `capturas.csv`, que incluye la pose y la caja real de la persona. Sirven para evaluar a YOLO o generar datasets. La carpeta está en `.gitignore`.
