@@ -1,0 +1,7 @@
+path: /home/mflores/Escuela/Quinto Semestre/Agentes/Codigo/Control-Central/Deteccion/Entrenamiento/VisDrone_1Clase
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: person
