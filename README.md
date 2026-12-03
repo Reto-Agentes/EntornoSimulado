@@ -47,7 +47,7 @@ Las dos carpetas están en `.gitignore`. La escena las referencia por su GUID, a
 | Objeto | Qué contiene |
 |---|---|
 | `Terreno_Bosque` | Terreno con relieve y árboles de Conifers [BOTD] pintados en él |
-| `Drones` | `Dron_1`, `Dron_2`, `Dron_3` (instancias de `Prefabs/Dron`) |
+| `Drones` | `dron_1`, `dron_2`, `dron_3` (instancias de `Prefabs/Dron`; los nombres deben coincidir con los `drone_id` de Control-Central) |
 | `Persona` | Persona objetivo (`SearchTarget`) |
 | `AreaBusqueda` | `SearchArea`: rectángulo de búsqueda de (10, 10) a (290, 290) en X/Z |
 | `Simulacion` | `DroneBridge` (conexión con Python) e `InspectionSettings` (configuración de inspección) |
