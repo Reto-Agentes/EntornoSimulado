@@ -17,7 +17,17 @@ using UnityEngine;
 /// </summary>
 public class DroneBridge : MonoBehaviour
 {
-    public string url = "ws://localhost:8765";
+    public enum ProtocoloRed
+    {
+        /// <summary>Orquestador de Control-Central: solo se envían frames (FrameMessage); se reciben ASIGNAR_RUTA y ACTUALIZACION_MISION.</summary>
+        ControlCentral,
+        /// <summary>Protocolo original de Unity: hello, telemetry, capture + JPG binario y eventos.</summary>
+        Original,
+    }
+
+    public string url = "ws://127.0.0.1:8766";
+    [Tooltip("ControlCentral: orquestador de AgentPy (puerto 8766). Original: protocolo anterior de Unity.")]
+    public ProtocoloRed protocolo = ProtocoloRed.ControlCentral;
     public bool connectOnStart = true;
     public float reconnectSeconds = 3f;
     [Tooltip("Mensajes de telemetría por segundo y por dron.")]
@@ -33,6 +43,7 @@ public class DroneBridge : MonoBehaviour
     public IReadOnlyList<Vector2> ObjetivosEncontrados => objetivos;
 
     public bool Connected => ws != null && ws.State == WebSocketState.Open;
+    bool Original => protocolo == ProtocoloRed.Original;
 
     readonly ConcurrentQueue<string> inbox = new();
     readonly ConcurrentQueue<(bool binary, byte[] data)> outbox = new();
@@ -53,7 +64,7 @@ public class DroneBridge : MonoBehaviour
             d.Cam.Captured += OnCaptured;
             d.InspectionStarted += (dc, req, res) => SendInspectEvent("inspect_started", dc, req, res, null);
             d.InspectionFinished += (dc, req, res) => SendInspectEvent("inspect_done", dc, req, res, null);
-            d.RouteFinished += dc => SendJson(new DroneEventMessage { type = "route_done", drone = dc.name });
+            d.RouteFinished += dc => { if (Original) SendJson(new DroneEventMessage { type = "route_done", drone = dc.name }); };
         }
         if (connectOnStart) Connect();
     }
@@ -130,12 +141,13 @@ public class DroneBridge : MonoBehaviour
         {
             justConnected = false;
             Debug.Log($"DroneBridge: conectado a {url}");
-            SendHello();
+            if (Original) SendHello();
         }
 
         while (inbox.TryDequeue(out string json)) Handle(json);
 
-        if (Connected && telemetryHz > 0f)
+        // El orquestador de Control-Central trata todo mensaje como frame: la telemetría solo va en el protocolo original
+        if (Original && Connected && telemetryHz > 0f)
         {
             telemetryTimer += Time.deltaTime;
             if (telemetryTimer >= 1f / telemetryHz)
@@ -200,6 +212,11 @@ public class DroneBridge : MonoBehaviour
     void OnCaptured(DroneCapture cap, CaptureInfo info)
     {
         if (!Connected) return;
+        if (!Original)
+        {
+            SendJson(FrameMessage.FromCapture(cap.name, info));
+            return;
+        }
         var d = cap.GetComponent<DroneController>();
         SendJson(new CaptureMessage
         {
@@ -227,7 +244,7 @@ public class DroneBridge : MonoBehaviour
 
     void SendInspectEvent(string type, DroneController d, InspectRequest req, InspectResult res, string reason)
     {
-        SendJson(new InspectEventMessage
+        if (Original) SendJson(new InspectEventMessage
         {
             type = type,
             drone = d.name,
