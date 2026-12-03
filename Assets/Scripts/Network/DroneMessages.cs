@@ -132,3 +132,42 @@ public class FrameMessage
 
     public string ToJson() => JsonUtility.ToJson(this);
 }
+
+// ---------------- Mensajes de Control-Central (Agentes/orquestador.py) ----------------
+// Se distinguen de los mensajes anteriores porque traen "tipo" en lugar de "type".
+
+/// <summary>Ruta de un dron dentro de ASIGNAR_RUTA.</summary>
+[Serializable]
+public class RutaDron
+{
+    public string drone_id;                 // "dron_1"...
+    public string accion;                   // "PATRULLANDO"
+    public float altitud = -1f;             // m sobre el terreno
+    public float distancia_captura = -1f;   // m entre capturas
+    public List<WaypointXZ> waypoints;
+}
+
+[Serializable] public class PuntoXYZ { public float x, y, z; }
+
+/// <summary>Orden para un dron dentro de ACTUALIZACION_MISION.</summary>
+[Serializable]
+public class ComandoDron
+{
+    public string drone_id;
+    public string accion;                   // "HOVER_OBJETIVO"
+    public PuntoXYZ target;                 // y = altitud de AgentPy (hoy 40 m)
+}
+
+/// <summary>
+/// Mensaje del orquestador de AgentPy.
+///   ASIGNAR_RUTA:          drones (waypoints, altitud y distancia de captura por dron)
+///   ACTUALIZACION_MISION:  objetivos_encontrados + comandos
+/// </summary>
+[Serializable]
+public class ControlCentralMessage
+{
+    public string tipo;
+    public List<RutaDron> drones;
+    public List<WaypointXZ> objetivos_encontrados;
+    public List<ComandoDron> comandos;
+}

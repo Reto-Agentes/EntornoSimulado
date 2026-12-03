@@ -24,12 +24,21 @@ public class DroneBridge : MonoBehaviour
     public float telemetryHz = 2f;
     public bool logMessages = true;
 
+    [Header("Control-Central (AgentPy)")]
+    [Tooltip("HOVER_OBJETIVO: activado = bajar a confirmar con la altura de InspectionSettings; " +
+             "desactivado = inspeccionar a la altura que manda AgentPy (target.y). En ambos casos después retoma la ruta.")]
+    public bool hoverBajaAConfirmar = true;
+
+    /// <summary>Personas encontradas según el último ACTUALIZACION_MISION (x, z).</summary>
+    public IReadOnlyList<Vector2> ObjetivosEncontrados => objetivos;
+
     public bool Connected => ws != null && ws.State == WebSocketState.Open;
 
     readonly ConcurrentQueue<string> inbox = new();
     readonly ConcurrentQueue<(bool binary, byte[] data)> outbox = new();
     readonly SemaphoreSlim outboxSignal = new(0);
     readonly Dictionary<string, DroneController> drones = new();
+    readonly List<Vector2> objetivos = new();
 
     ClientWebSocket ws;
     CancellationTokenSource cts;
@@ -243,6 +252,11 @@ public class DroneBridge : MonoBehaviour
 
     void Handle(string json)
     {
+        // Mensajes de Control-Central: traen "tipo" (ASIGNAR_RUTA, ACTUALIZACION_MISION)
+        ControlCentralMessage cc = null;
+        try { cc = JsonUtility.FromJson<ControlCentralMessage>(json); } catch { /* no es de Control-Central */ }
+        if (cc != null && !string.IsNullOrEmpty(cc.tipo)) { HandleControlCentral(cc, json); return; }
+
         InboundMessage m;
         try { m = JsonUtility.FromJson<InboundMessage>(json); }
         catch (Exception e) { Debug.LogWarning($"DroneBridge: JSON inválido ({e.Message}): {json}"); return; }
@@ -283,6 +297,90 @@ public class DroneBridge : MonoBehaviour
                     return;
             }
         }
+    }
+
+    // ---------------- comandos de Control-Central (AgentPy) ----------------
+
+    void HandleControlCentral(ControlCentralMessage m, string json)
+    {
+        switch (m.tipo)
+        {
+            case "ASIGNAR_RUTA":
+                AsignarRutas(m.drones);
+                break;
+            case "ACTUALIZACION_MISION":
+                ActualizarObjetivos(m.objetivos_encontrados);
+                EjecutarComandos(m.comandos);
+                break;
+            default:
+                Debug.LogWarning($"DroneBridge: tipo de Control-Central desconocido: {m.tipo} ({json})");
+                break;
+        }
+    }
+
+    void AsignarRutas(List<RutaDron> rutas)
+    {
+        if (rutas == null) return;
+        foreach (RutaDron r in rutas)
+        {
+            if (!TryGetDrone(r.drone_id, out DroneController d)) continue;
+            if (r.distancia_captura > 0f) d.Cam.fixedSpacing = r.distancia_captura;
+            var puntos = (r.waypoints ?? new List<WaypointXZ>()).Select(w => new Vector2(w.x, w.z));
+            d.SetRoute(puntos, r.altitud, -1f);
+            if (logMessages)
+                Debug.Log($"{d.name}: ASIGNAR_RUTA {r.waypoints?.Count ?? 0} waypoints, altitud {r.altitud:F1} m, " +
+                          $"captura cada {d.Cam.Spacing:F2} m");
+        }
+    }
+
+    void ActualizarObjetivos(List<WaypointXZ> lista)
+    {
+        if (lista == null) return;
+        objetivos.Clear();
+        foreach (WaypointXZ o in lista) objetivos.Add(new Vector2(o.x, o.z));
+    }
+
+    void EjecutarComandos(List<ComandoDron> comandos)
+    {
+        if (comandos == null) return;
+        foreach (ComandoDron c in comandos)
+        {
+            if (!TryGetDrone(c.drone_id, out DroneController d)) continue;
+            switch (c.accion)
+            {
+                case "HOVER_OBJETIVO":
+                    if (c.target == null) { Debug.LogWarning($"DroneBridge: HOVER_OBJETIVO sin target para {d.name}"); break; }
+                    var req = new InspectRequest
+                    {
+                        id = Guid.NewGuid().ToString("N").Substring(0, 8),
+                        mode = InspectMode.Descend,
+                        x = c.target.x,
+                        z = c.target.z,
+                        altitude = hoverBajaAConfirmar ? -1f : c.target.y,
+                    };
+                    if (d.TryInspect(req, out string reason))
+                    {
+                        if (logMessages) Debug.Log($"{d.name}: HOVER_OBJETIVO en ({c.target.x:F1}, {c.target.z:F1})");
+                    }
+                    else
+                    {
+                        SendInspectEvent("inspect_rejected", d, req, default, reason);
+                        if (logMessages) Debug.Log($"{d.name}: HOVER_OBJETIVO rechazado: {reason}");
+                    }
+                    break;
+                default:
+                    Debug.LogWarning($"DroneBridge: acción desconocida para {d.name}: {c.accion}");
+                    break;
+            }
+        }
+    }
+
+    bool TryGetDrone(string id, out DroneController d)
+    {
+        if (!string.IsNullOrEmpty(id) && drones.TryGetValue(id, out d)) return true;
+        d = null;
+        Debug.LogWarning("DroneBridge: dron desconocido: " + id);
+        return false;
     }
 
     IEnumerable<DroneController> Targets(string name)
