@@ -17,7 +17,7 @@ using UnityEngine;
 /// </summary>
 public class DroneBridge : MonoBehaviour
 {
-    public string url = "ws://localhost:8765";
+    public string url = "ws://localhost:8766";
     public bool connectOnStart = true;
     public float reconnectSeconds = 3f;
     [Tooltip("Mensajes de telemetría por segundo y por dron.")]

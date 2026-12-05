@@ -387,7 +387,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 785fa3e0974ef664696f1e5d1a0886ee, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::DroneBridge
-  url: ws://localhost:8765
+  url: ws://localhost:8766
   connectOnStart: 1
   reconnectSeconds: 3
   telemetryHz: 2
