@@ -9,6 +9,7 @@ Orquestador WebSocket para AgentPy (Swarm):
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import signal
@@ -53,31 +54,58 @@ class OrquestadorSwarm:
         self.clientes_unity: set[ServerConnection] = set()
         self.servicio_deteccion: ServicioDeteccion | None = None
 
-    def construir_mensaje_rutas_iniciales(self) -> dict[str, Any]:
-        """Genera el payload inicial con los waypoints de los 3 drones para Unity."""
-        drones_payload = []
+    def construir_mensajes_rutas_iniciales(self) -> list[dict[str, Any]]:
+        """Genera un comando set_route compatible con Unity para cada dron."""
+        mensajes = []
         for drone_id, agente in self.modelo.drones.items():
-            drones_payload.append(
+            mensajes.append(
                 {
-                    "drone_id": drone_id,
-                    "accion": agente.estado,
-                    "altitud": self.modelo.altura,
-                    "distancia_captura": self.modelo.distancia_captura,
+                    "type": "set_route",
+                    "drone": self._nombre_unity(drone_id),
+                    "altitude": self.modelo.altura,
                     "waypoints": [{"x": wp[0], "z": wp[1]} for wp in agente.waypoints],
                 }
             )
+        return mensajes
 
+    @staticmethod
+    def _normalizar_id_dron(drone_id: Any) -> str:
+        return str(drone_id).strip().lower()
+
+    @staticmethod
+    def _nombre_unity(drone_id: str) -> str:
+        return drone_id.replace("dron_", "Dron_", 1)
+
+    @staticmethod
+    def _vector3_unity(value: Any) -> list[float]:
+        if isinstance(value, dict):
+            return [float(value[axis]) for axis in ("x", "y", "z")]
+        if isinstance(value, (list, tuple)) and len(value) == 3:
+            return [float(component) for component in value]
+        raise ValueError("La posición del dron debe ser un Vector3 de Unity.")
+
+    def construir_payload_deteccion(self, captura: dict[str, Any], imagen: bytes) -> dict[str, Any]:
+        """Adapta los metadatos de captura y el JPG binario al contrato de ServicioDeteccion."""
         return {
-            "tipo": "ASIGNAR_RUTA",
-            "drones": drones_payload,
+            "frame_id": captura.get("seq"),
+            "drone_id": self._normalizar_id_dron(captura.get("drone")),
+            "pos": self._vector3_unity(captura.get("pos")),
+            "yaw": captura.get("yaw"),
+            "image": base64.b64encode(imagen).decode("ascii"),
         }
 
+    async def enviar_comandos_iniciales(self, websocket: ServerConnection) -> None:
+        mensajes = self.construir_mensajes_rutas_iniciales()
+        for mensaje in mensajes:
+            await websocket.send(json.dumps(mensaje))
+        logger.info("Rutas iniciales enviadas (%d drones).", len(mensajes))
+
     async def enviar_a_unity(self, payload: dict[str, Any]) -> None:
-        """Envía un comando JSON a todas las instancias de Unity conectadas al puerto 8766."""
+        """Envía un comando JSON a todas las instancias de Unity conectadas."""
         if not self.clientes_unity:
             logger.warning(
                 "Comando listo (%s), pero Unity aún no está conectado al puerto %d.",
-                payload.get("tipo"),
+                payload.get("type"),
                 self.puerto_unity,
             )
             return
@@ -91,19 +119,27 @@ class OrquestadorSwarm:
         remoto = websocket.remote_address
         self.clientes_unity.add(websocket)
         logger.info("[UNITY-CTRL] Conectado desde %s (activos: %d)", remoto, len(self.clientes_unity))
+        captura_pendiente: dict[str, Any] | None = None
 
         try:
-            # En cuanto Unity se conecta, le mandamos sus franjas y waypoints
-            rutas_msg = self.construir_mensaje_rutas_iniciales()
-            await websocket.send(json.dumps(rutas_msg))
-            logger.info(
-                "[UNITY-CTRL] Rutas iniciales enviadas (%d drones, captura cada %.2fm).",
-                len(rutas_msg["drones"]),
-                self.modelo.distancia_captura,
-            )
-
-            # Unity envía los frames y la telemetría por esta misma conexión.
+            # Unity envía hello primero; cada capture JSON va seguido de su JPG binario.
             async for mensaje_raw in websocket:
+                if isinstance(mensaje_raw, bytes):
+                    if captura_pendiente is None:
+                        logger.warning("[UNITY-CTRL] Se recibió un JPG sin metadatos capture.")
+                        continue
+                    try:
+                        payload_deteccion = self.construir_payload_deteccion(
+                            captura_pendiente,
+                            mensaje_raw,
+                        )
+                    except (KeyError, TypeError, ValueError) as exc:
+                        logger.warning("[UNITY-CTRL] Metadatos de captura inválidos: %s", exc)
+                    else:
+                        await self.procesar_frame_unity(payload_deteccion)
+                    captura_pendiente = None
+                    continue
+
                 try:
                     payload = json.loads(mensaje_raw)
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -114,7 +150,32 @@ class OrquestadorSwarm:
                     logger.warning("[UNITY-CTRL] Se esperaba un objeto JSON desde %s.", remoto)
                     continue
 
-                await self.procesar_frame_unity(payload)
+                tipo = payload.get("type")
+                if captura_pendiente is not None:
+                    logger.warning("[UNITY-CTRL] Llegó otro JSON antes del JPG de la captura pendiente.")
+                    captura_pendiente = None
+                if tipo == "hello":
+                    await self.enviar_comandos_iniciales(websocket)
+                elif tipo == "telemetry":
+                    drone_id = self._normalizar_id_dron(payload.get("drone"))
+                    agente = self.modelo.drones.get(drone_id)
+                    if agente is not None:
+                        try:
+                            agente.actualizar_telemetria(
+                                self._vector3_unity(payload.get("pos")),
+                                float(payload["yaw"]),
+                            )
+                        except (KeyError, TypeError, ValueError) as exc:
+                            logger.warning("[UNITY-CTRL] Telemetría inválida de %s: %s", drone_id, exc)
+                elif tipo == "capture":
+                    captura_pendiente = payload
+                elif tipo not in {
+                    "inspect_started",
+                    "inspect_done",
+                    "inspect_rejected",
+                    "route_done",
+                }:
+                    logger.debug("[UNITY-CTRL] Mensaje Unity ignorado: %s", tipo)
 
         except ConnectionClosed:
             logger.info("[UNITY-CTRL] Conexión cerrada con %s", remoto)
@@ -140,14 +201,18 @@ class OrquestadorSwarm:
         self.modelo.step()
 
         if comandos:
-            respuesta_unity = {
-                "tipo": "ACTUALIZACION_MISION",
-                "objetivos_encontrados": [
-                    {"x": ox, "z": oz} for ox, oz in self.modelo.objetivos_encontrados
-                ],
-                "comandos": comandos,
-            }
-            await self.enviar_a_unity(respuesta_unity)
+            for comando in comandos:
+                target = comando["target"]
+                await self.enviar_a_unity(
+                    {
+                        "type": "inspect",
+                        "drone": self._nombre_unity(comando["drone_id"]),
+                        "id": f'{comando["drone_id"]}_{resultado["frame_id"]}',
+                        "mode": "bajar",
+                        "x": target["x"],
+                        "z": target["z"],
+                    }
+                )
 
     async def iniciar(self) -> None:
         stop_event = asyncio.Event()

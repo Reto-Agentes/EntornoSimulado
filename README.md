@@ -83,7 +83,7 @@ Sin servidor de Python, `SearchArea` reparte el área en franjas y le da a cada 
 ### `Assets/Scripts/Network/`
 | Script | Función |
 |---|---|
-| `DroneBridge` | Cliente WebSocket hacia `ws://localhost:8765`. Reintenta la conexión cada 3 s. |
+| `DroneBridge` | Cliente WebSocket hacia `ws://localhost:8766`. Reintenta la conexión cada 3 s. |
 | `DroneMessages` | Clases de los mensajes JSON. |
 
 ### `Assets/Scripts/Editor/`
@@ -204,23 +204,23 @@ scripts a partir de VisDrone. Los pesos ya entrenados y exportados sí están ve
 
 ### Orquestador (repo `Control-Central`)
 
-`Agentes/orquestador.py` levanta `OrquestadorSwarm` en `ws://0.0.0.0:8766`, inicializa
-`ServicioDeteccion` dentro del mismo proceso y, al conectarse Unity, envía `ASIGNAR_RUTA`.
-Después procesa cada frame con la detección en memoria y responde con `ACTUALIZACION_MISION`
-cuando hay comandos nuevos. `SearchModel` reparte el mapa en una franja por dron (3 drones por
+`Agentes/orquestador.py` levanta `OrquestadorSwarm` en `ws://0.0.0.0:8766` e inicializa
+`ServicioDeteccion` dentro del mismo proceso. Al recibir `hello` de Unity envía un `set_route`
+por dron. Después procesa cada captura y, cuando se encuentra un objetivo, devuelve un comando
+`inspect` compatible con Unity. `SearchModel` reparte el mapa en una franja por dron (3 drones por
 defecto), calcula el espaciamiento con la huella de cámara y un traslape de `0.25`, fija
 `distancia_captura = 0.7 * spacing`, acepta detecciones con `conf >= 0.55`, descarta duplicados
 a menos de `5.0 m` y pasa al dron a `HOVER_OBJETIVO`. `DroneAgent` avanza de waypoint con
 tolerancia de `1.5 m`. El detalle completo está en el README de `Control-Central`.
 
-### Diferencia de protocolo con `DroneBridge`
+### Protocolo integrado con `DroneBridge`
 
-El cliente de este repo (`Assets/Scripts/Network/DroneBridge.cs`) apunta a `ws://localhost:8765`
-y usa mensajes con `type` (`hello`, `telemetry`, `capture` seguido de un binario JPG,
-`set_route`, `inspect`, `stop`, `resume`, `config`). El orquestador de `Control-Central` espera
-`ws://127.0.0.1:8766` y mensajes con `tipo`, con la imagen en Base64 dentro del JSON. Las dos
-partes **no se hablan todavía**; alinear puerto y contrato es el primer pendiente de la
-integración (ver [Pendientes](#pendientes)).
+Unity se conecta a `ws://localhost:8766`. El `hello` inicial activa el envío de un `set_route`
+por dron. Cada `capture` JSON incluye la pose y va seguido, en el mismo WebSocket, por el JPG
+binario; el orquestador convierte ese par al contrato Base64 que consume `ServicioDeteccion`.
+La telemetría usa `drone`, `pos` y `yaw`; los identificadores `Dron_1`…`Dron_3` se normalizan
+para AgentPy como `dron_1`…`dron_3`. Las detecciones nuevas regresan como comandos `inspect`
+con el nombre de Unity, el punto `(x, z)` y modo `bajar`.
 
 `benchmark.py` (comparativa de latencia/FPS entre variantes y `imgsz`) existe solo en el repo
 `Control-Central`; esta copia de `Deteccion/` no lo incluye.
@@ -243,7 +243,6 @@ Cada captura se guarda en `Capturas/<fecha_hora>/` (en la raíz del proyecto) ju
 
 ## Pendientes
 
-- Alinear el protocolo con `Control-Central` (puertos 8765/8766, formato de frames, nombres `dron_1`…, tamaño del área de búsqueda).
 - Teleoperación de los drones.
 - Detección de colisiones y métricas (FPS, latencia, tiempo hasta encontrar a la persona, colisiones).
 - Visualización de estados y del consenso entre drones.
